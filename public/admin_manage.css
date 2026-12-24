@@ -38,3 +38,21 @@
 @media(max-width:900px){.manage-toolbar{align-items:stretch;flex-direction:column}.manage-toolbar .search{width:100%;max-width:none}}
 @media(max-width:650px){.manage-shell{padding:12px 6px 36px}.manage-grid,.manager-grid{grid-template-columns:repeat(3,minmax(0,1fr));gap:5px}.manage-card{padding:6px;border-radius:9px}.manager-card{padding:0}.manager-card-body{padding:6px}.manage-name-editor{padding:5px}.manage-row{gap:3px}.manage-row button{padding:6px 4px}.topbar-logout{height:40px;padding:0 9px}}
 @media(max-width:420px){.manage-shell{padding-left:4px;padding-right:4px}.manage-grid,.manager-grid{gap:3px}.manage-card{padding:4px}.manager-card{padding:0}.manager-card-body{padding:5px}.manage-name-editor{padding:4px}.manager-photo-actions{gap:3px}}
+
+/* Material order editor: separate from inventory and visibility changes. */
+.manage-order-tools{display:flex;align-items:center;flex-wrap:wrap;gap:10px;margin:0 0 14px;}
+.manage-order-tools button,.manage-order-card-actions button{border:0;border-radius:8px;padding:9px 12px;font:inherit;font-size:clamp(.65rem,1.05vw,.96rem);cursor:pointer;line-height:1.25}
+.manage-order-tools button:disabled,.manage-order-card-actions button:disabled{opacity:.45;cursor:default}
+.manage-order-tools [hidden]{display:none!important}
+#order-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+#order-note{font-family:system-ui,sans-serif;font-size:.83rem;color:#536273}
+.manage-order-card{position:relative;outline:none}
+.manage-order-card:focus-visible{outline:2px solid #2563eb;outline-offset:2px}
+.manage-order-handle{padding:8px 6px;margin:0 0 8px;border-radius:8px;background:#e7eef9;color:#174ea6;text-align:center;cursor:grab;user-select:none;font:600 clamp(.65rem,1vw,.9rem) system-ui,sans-serif}
+.manage-order-handle:active{cursor:grabbing}
+.manage-order-card-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px;margin-top:9px}
+.manage-order-card-actions button{padding:7px 3px;white-space:normal;min-width:0;overflow-wrap:anywhere}
+.manage-order-card.order-dragging{opacity:.5}
+.manage-order-card.order-drop-before{box-shadow:-4px 0 0 #2563eb,0 3px 16px rgba(22,37,59,.08)}
+.manage-order-card.order-drop-after{box-shadow:4px 0 0 #2563eb,0 3px 16px rgba(22,37,59,.08)}
+@media(max-width:650px){.manage-order-tools{gap:6px;margin-bottom:8px}.manage-order-card-actions{grid-template-columns:1fr;gap:3px}.manage-order-card-actions button{padding:6px 3px}.manage-order-handle{padding:6px 2px}#order-note{flex-basis:100%}}

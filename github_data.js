@@ -231,6 +231,48 @@ async function writeJsonFile(config, filePath, value, message, {compact=false} =
   throw new Error(`GitHub ${filePath} 저장 충돌을 해결하지 못했습니다.`);
 }
 
+// Update only the order of the existing material objects. Never overwrite newer
+// metadata, stock, manager settings or images with a whole stale catalog snapshot.
+async function writeCatalogMaterialOrder(config, expectedOrder, desiredOrder) {
+  const token = githubToken(config);
+  if (!token) throw new Error('GitHub 영구 저장 토큰이 설정되지 않았습니다.');
+  const same = (a,b) => a.length===b.length && a.every((value,index)=>value===b[index]);
+  for (let attempt=0; attempt<2; attempt++) {
+    const latest=await readJsonFile(config,CATALOG_FILE);
+    const materials=latest.value.materials;
+    if(!Array.isArray(materials)) throw new Error('GitHub 부자재 목록 형식이 잘못됐습니다.');
+    const current=materials.map(item=>item.material_code);
+    // A previous PUT may have succeeded even if the client lost its response.
+    if(same(current,desiredOrder)) return '';
+    if(!same(current,expectedOrder)) {
+      const error=new Error('GitHub 부자재 목록 또는 순서가 변경되었습니다. 최신 목록을 확인 후 다시 시도하세요.');
+      error.status=409; throw error;
+    }
+    const byCode=new Map(materials.map(item=>[item.material_code,item]));
+    const reordered={...latest.value,materials:desiredOrder.map(code=>byCode.get(code))};
+    const response=await fetch(contentsUrl(CATALOG_FILE),{
+      method:'PUT',
+      headers:{...headers(token),'Content-Type':'application/json'},
+      body:JSON.stringify({
+        message:'Update HOMSelf material display order',
+        branch:DATA_BRANCH,
+        sha:latest.sha,
+        content:Buffer.from(JSON.stringify(reordered,null,2)+'\n','utf8').toString('base64')
+      }),
+      signal:AbortSignal.timeout(15000)
+    });
+    if(response.ok) {
+      const payload=await response.json();
+      return String(payload.commit && payload.commit.sha || '');
+    }
+    if((response.status===409||response.status===422)&&attempt===0) continue;
+    const error=new Error('GitHub 부자재 순서 저장 실패: HTTP '+response.status);
+    if(response.status===409||response.status===422) error.status=409;
+    throw error;
+  }
+  throw new Error('GitHub 부자재 순서 저장 충돌을 해결하지 못했습니다.');
+}
+
 module.exports = {
   DATA_REPOSITORY,
   DATA_BRANCH,
@@ -242,5 +284,6 @@ module.exports = {
   githubToken,
   appGithubToken,
   readJsonFile,
-  writeJsonFile
+  writeJsonFile,
+  writeCatalogMaterialOrder
 };

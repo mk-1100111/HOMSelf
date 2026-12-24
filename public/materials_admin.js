@@ -2,6 +2,8 @@ const KEY='homself.admin.token';
 let token=sessionStorage.getItem(KEY)||'';
 if(!token)location.replace('/admin');
 let rows=[];
+let orderDraft=null,orderBase=null,orderSaving=false,dragCode=null;
+let orderStarting=false;
 let inventorySyncCompletedAt=null;
 let inventorySyncWatchBusy=false;
 const $=id=>document.getElementById(id);
@@ -214,7 +216,148 @@ function card(item){
   return el;
 }
 
+function sameCodes(a,b){return a.length===b.length&&a.every((code,i)=>code===b[i]);}
+
+function moveOrderCode(order,code,target,after=false){
+  const next=order.filter(value=>value!==code);
+  if(!order.includes(code)||code===target)return [...order];
+  const index=target===null?0:target===undefined?next.length:next.indexOf(target)+(after?1:0);
+  if(target!==null&&target!==undefined&&!next.includes(target))return [...order];
+  next.splice(index,0,code);
+  return next;
+}
+
+function updateOrderControls(){
+  $('order-edit').hidden=!!orderDraft;
+  $('order-edit').disabled=orderStarting||!rows.length;
+  $('order-actions').hidden=!orderDraft;
+  $('search').disabled=!!orderDraft||orderStarting;
+  $('order-save').disabled=!orderDraft||orderSaving||sameCodes(orderDraft,orderBase);
+  $('order-cancel').disabled=orderSaving;
+}
+
+function moveDraft(code,target,after=false,focusAction=''){
+  if(!orderDraft||orderSaving)return;
+  const next=moveOrderCode(orderDraft,code,target,after);
+  if(sameCodes(next,orderDraft))return;
+  orderDraft=next;
+  render();
+  if(focusAction){
+    const moved=[...$('list').children].find(el=>el.dataset.code===code);
+    const button=moved?.querySelector('[data-move="'+focusAction+'"]');
+    if(button&&!button.disabled)button.focus({preventScroll:true});
+    else moved?.focus({preventScroll:true});
+    moved?.scrollIntoView({block:'nearest',inline:'nearest'});
+  }
+}
+
+function orderCard(item,index){
+  const el=document.createElement('article');
+  el.className='manage-card manage-order-card';
+  el.dataset.code=item.material_code;
+  el.tabIndex=-1;
+  const heading=document.createElement('div');
+  heading.className='manage-order-handle';
+  heading.draggable=!orderSaving;
+  heading.title='드래그하여 위치 이동';
+  heading.textContent='↕ '+(index+1)+'번';
+  heading.addEventListener('dragstart',event=>{
+    if(orderSaving){event.preventDefault();return;}
+    dragCode=item.material_code;
+    event.dataTransfer.effectAllowed='move';
+    event.dataTransfer.setData('text/plain',dragCode);
+    el.classList.add('order-dragging');
+  });
+  heading.addEventListener('dragend',()=>{
+    dragCode=null;
+    for(const card of $('list').children)card.classList.remove('order-dragging','order-drop-before','order-drop-after');
+  });
+  const afterTarget=event=>event.clientX>el.getBoundingClientRect().left+el.getBoundingClientRect().width/2;
+  el.addEventListener('dragover',event=>{
+    if(!dragCode||dragCode===item.material_code||orderSaving)return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect='move';
+    const after=afterTarget(event);
+    el.classList.toggle('order-drop-before',!after);
+    el.classList.toggle('order-drop-after',after);
+  });
+  el.addEventListener('dragleave',event=>{
+    if(!el.contains(event.relatedTarget))el.classList.remove('order-drop-before','order-drop-after');
+  });
+  el.addEventListener('drop',event=>{
+    if(!dragCode||orderSaving)return;
+    event.preventDefault();
+    const source=dragCode;dragCode=null;
+    el.classList.remove('order-drop-before','order-drop-after');
+    if(source!==item.material_code)moveDraft(source,item.material_code,afterTarget(event));
+    else el.classList.remove('order-dragging');
+  });
+
+  const photo=document.createElement('div');photo.className='manage-image-wrap';
+  const placeholder=Object.assign(document.createElement('div'),{className:'image-placeholder',textContent:'이미지 준비중'});placeholder.hidden=true;
+  const img=document.createElement('img');img.loading='lazy';img.draggable=false;img.alt=item.display_name||item.material_name;
+  materialImage(img,item,placeholder);photo.append(img,placeholder);
+  const title=document.createElement('h3');title.textContent=item.display_name||item.material_name;title.title=title.textContent;
+  const meta=document.createElement('div');meta.className='manage-meta';meta.textContent=item.material_code+' · '+(item.visible===false?'미노출':'노출');
+  const actions=document.createElement('div');actions.className='manage-order-card-actions';
+  const add=(label,key,disabled,target,after=false)=>{
+    const button=document.createElement('button');button.type='button';button.className='secondary';
+    button.dataset.move=key;button.textContent=label;button.disabled=orderSaving||disabled;
+    button.setAttribute('aria-label',title.textContent+' '+label);
+    button.onclick=()=>moveDraft(item.material_code,target,after,key);
+    actions.appendChild(button);
+  };
+  add('맨 위로','first',index===0,null);
+  add('맨 아래로','last',index===orderDraft.length-1,undefined);
+  add('한 칸 앞으로','up',index===0,orderDraft[index-1]);
+  add('한 칸 뒤로','down',index===orderDraft.length-1,orderDraft[index+1],true);
+  el.append(heading,photo,title,meta,actions);
+  return el;
+}
+
+function renderOrder(){
+  const byCode=new Map(rows.map(item=>[item.material_code,item]));
+  $('list').replaceChildren(...orderDraft.map((code,index)=>orderCard(byCode.get(code),index)));
+}
+
+async function startOrderEdit(){
+  if(orderStarting||orderDraft)return;
+  orderStarting=true;updateOrderControls();
+  try{
+    await load();
+    orderBase=rows.map(item=>item.material_code);orderDraft=[...orderBase];
+    $('status').textContent='순서 편집 중 · 저장 전에는 키오스크에 반영되지 않습니다.';
+  }catch(error){$('status').textContent=error.message;}
+  finally{orderStarting=false;render();}
+}
+
+async function saveOrder(){
+  if(!orderDraft||orderSaving||sameCodes(orderDraft,orderBase))return;
+  orderSaving=true;render();$('status').textContent='GitHub에 순서 저장 중...';
+  try{
+    const result=await api('material-order',{expected_order:orderBase,material_codes:orderDraft});
+    if(result.persisted!==true)throw Error('GitHub 영구 저장을 확인하지 못했습니다.');
+    const byCode=new Map(rows.map(item=>[item.material_code,item]));
+    const ordered=result.material_codes||orderDraft;
+    rows=ordered.map(code=>byCode.get(code)).filter(Boolean);
+    orderDraft=null;orderBase=null;
+    $('status').textContent='순서 저장 완료 · GitHub 영구 저장 및 키오스크 반영 완료';
+    try{await load();}catch(error){$('status').textContent='순서 영구 저장 완료 · 최신 재고 표시 갱신 실패: '+error.message;}
+  }catch(error){$('status').textContent='순서 저장 실패: '+error.message;}
+  finally{orderSaving=false;render();}
+}
+
+async function cancelOrder(){
+  if(!orderDraft||orderSaving)return;
+  if(!sameCodes(orderDraft,orderBase)&&!confirm('저장하지 않은 순서 변경을 취소할까요?'))return;
+  orderDraft=null;orderBase=null;dragCode=null;
+  $('status').textContent='순서 편집 취소';render();
+  try{await load();}catch(error){$('status').textContent=error.message;}
+}
+
 function render(){
+  updateOrderControls();
+  if(orderDraft){renderOrder();return;}
   const q=$('search').value.trim().toLowerCase();
   const filtered=rows.filter(x=>{
     if(!q)return true;
@@ -228,6 +371,7 @@ function render(){
 
 async function load(){
   const d=await api('catalog-management');
+  if(orderDraft)return; // Do not replace an in-progress order with background inventory refresh.
   rows=d.materials||[];
   if(window.homselfAdminNavShow)window.homselfAdminNavShow();
   $('count').textContent='총 '+rows.length+'개 부자재';
@@ -236,10 +380,11 @@ async function load(){
 }
 
 async function watchInventorySync(){
-  if(inventorySyncWatchBusy||document.hidden||!token)return;
+  if(orderDraft||orderStarting||orderSaving||inventorySyncWatchBusy||document.hidden||!token)return;
   inventorySyncWatchBusy=true;
   try{
     const overview=await api('inventory-sync-state');
+    if(orderDraft||orderStarting||orderSaving)return;
     const state=overview.inventory_sync||{};
     const completedAt=Number(state.completed_at||0);
     if(inventorySyncCompletedAt===null){
@@ -256,6 +401,10 @@ async function watchInventorySync(){
   }
 }
 
+$('order-edit').onclick=startOrderEdit;
+$('order-save').onclick=saveOrder;
+$('order-cancel').onclick=cancelOrder;
+window.addEventListener('beforeunload',event=>{if(orderDraft&&!sameCodes(orderDraft,orderBase)){event.preventDefault();event.returnValue='';}});
 $('search').oninput=render;
 $('logout').onclick=authLost;
 load().catch(e=>$('status').textContent=e.message);

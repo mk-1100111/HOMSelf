@@ -1,5 +1,5 @@
 const crypto=require('node:crypto');
-const {CATALOG_FILE,writeJsonFile}=require('./github_data');
+const {CATALOG_FILE,writeJsonFile,writeCatalogMaterialOrder}=require('./github_data');
 const {restoreRuntimeStateFromFile,createRuntimePersistence}=require('./runtime_state');
 
 function installCatalogAdmin({app,auth,catalog,store,config}){
@@ -136,6 +136,40 @@ function installCatalogAdmin({app,auth,catalog,store,config}){
     error:store.setting('catalog_persist_error')||''
   });
 
+  let catalogWriteBusy=false;
+  const orderOf=()=>catalog.materials.map(item=>item.material_code);
+  const sameOrder=(a,b)=>a.length===b.length&&a.every((code,i)=>code===b[i]);
+  const conflict=message=>Object.assign(new Error(message),{status:409});
+
+  app.post('/api/admin/material-order',auth('ADMIN'),async(req,res,next)=>{
+    if(catalogWriteBusy)return next(conflict('다른 카탈로그 저장 중입니다. 잠시 후 다시 시도하세요.'));
+    catalogWriteBusy=true;
+    try{
+      ensure();
+      if(pendingState().pending)throw conflict('기존 카탈로그의 GitHub 영구 저장이 완료된 후 순서를 저장하세요.');
+      const {expected_order:expected,material_codes:desired}=req.body||{};
+      const current=orderOf();
+      if(!Array.isArray(expected)||!Array.isArray(desired)||desired.length!==current.length||
+        desired.some(code=>typeof code!=='string')||new Set(desired).size!==desired.length||
+        !desired.every(code=>current.includes(code))){
+        throw Object.assign(new Error('전체 부자재 상품코드를 중복 없이 전달해야 합니다.'),{status:400});
+      }
+      if(!sameOrder(current,expected)&&!sameOrder(current,desired))throw conflict('다른 작업으로 부자재 목록 또는 순서가 변경되었습니다. 편집을 취소하고 다시 열어 주세요.');
+      if(sameOrder(current,desired))return res.json({ok:true,persisted:true,material_codes:current,persistence:pendingState()});
+      const commit=await writeCatalogMaterialOrder(config,expected,desired);
+      const byCode=new Map(catalog.materials.map(item=>[item.material_code,item]));
+      const desiredCodes=new Set(desired);
+      // New inventory items added during the GitHub request remain appended.
+      const extra=catalog.materials.filter(item=>!desiredCodes.has(item.material_code));
+      catalog.materials.splice(0,catalog.materials.length,...desired.map(code=>byCode.get(code)),...extra);
+      const revision=crypto.randomUUID();
+      store.setSetting('catalog_persist_requested_at',Date.now());
+      markComplete(revision,commit);
+      res.json({ok:true,persisted:true,commit,material_codes:orderOf(),persistence:pendingState()});
+    }catch(error){if(!error.status)error.status=503;next(error);}
+    finally{catalogWriteBusy=false;}
+  });
+
   app.get('/api/admin/catalog-management',auth('ADMIN'),(req,res)=>{
     ensure();
     res.json({
@@ -146,6 +180,8 @@ function installCatalogAdmin({app,auth,catalog,store,config}){
   });
 
   app.post('/api/admin/catalog-management',auth('ADMIN'),async(req,res,next)=>{
+    if(catalogWriteBusy)return next(conflict('다른 카탈로그 저장 중입니다. 잠시 후 다시 시도하세요.'));
+    catalogWriteBusy=true;
     try{
       ensure();
       const type=req.body&&req.body.type;
@@ -179,6 +215,7 @@ function installCatalogAdmin({app,auth,catalog,store,config}){
       }
       res.json({ok:true,revision,persisted:!pendingState().pending,commit,persistence:pendingState()});
     }catch(error){next(error);}
+    finally{catalogWriteBusy=false;}
   });
 
   app.get('/api/worker/catalog-persist',auth('WORKER'),(req,res)=>{
