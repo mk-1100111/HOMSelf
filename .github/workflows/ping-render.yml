@@ -1,17 +1,16 @@
-
 name: Ping Render App
 
 on:
   schedule:
-    - cron: "0 * * * *"   # 시간당 한 번만 확인
+    - cron: "*/10 * * * *"   # 10분마다 ping
   workflow_dispatch:
 
 jobs:
   ping:
     runs-on: ubuntu-latest
+    timeout-minutes: 3
 
     steps:
       - name: Curl Ping to Render
         run: |
-          curl -fsS https://homself.onrender.com/ping > /dev/null || echo "Ping failed"
-
+          curl --fail --silent --show-error --location --retry 3 --retry-delay 5 --max-time 60 https://homself.onrender.com/ping > /dev/null
