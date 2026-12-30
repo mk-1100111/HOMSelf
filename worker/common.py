@@ -59,6 +59,13 @@ class API:
         if len(self.token) < 32:
             raise RuntimeError('HOMSELF_WORKER_TOKEN 환경변수를 설정하세요(32자 이상).')
 
+    def ping(self):
+        # The public endpoint needs no Worker token and returns only "pong".
+        req = urllib.request.Request(self.base + '/ping', headers={'User-Agent': 'HOMSelf-Worker/1.0'}, method='GET')
+        with urllib.request.build_opener(NoRedirect()).open(req, timeout=15) as response:
+            if response.status != 200 or response.read(16).strip() != b'pong':
+                raise RuntimeError('Render ping 응답 확인 실패')
+
     def get(self, route):
         return http(self.base + '/api/worker/' + route, self.token)
 
