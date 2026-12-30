@@ -4,11 +4,25 @@ import json
 import os
 import sqlite3
 import sys
+import threading
 import time
 from datetime import datetime, timezone
 from common import ROOT, API, config, ConnectionFailure, HTTPFailure
 
-KEEPALIVE_SECONDS=30*60
+KEEPALIVE_SECONDS=5*60
+RENDER_PING_SECONDS=5*60
+
+def run_render_ping(api, stopped):
+    """Read-only keepalive; runs only for the lifetime of a continuous live worker."""
+    while not stopped.is_set():
+        try:
+            api.ping()
+            print('Render ping OK',flush=True)
+        except Exception as error:
+            # Do not expose request credentials or interfere with the work loop.
+            print('Render ping 실패:',type(error).__name__,flush=True)
+        if stopped.wait(RENDER_PING_SECONDS):
+            break
 
 class Journal:
     def __init__(self,file):
@@ -174,8 +188,12 @@ def run_loop(api,adapter,journal,cfg=None,poll_seconds=5,once=False,sleep=time.s
 
         now=time.monotonic()
         if idle and now-last_keepalive>=KEEPALIVE_SECONDS:
-            try:adapter.keep_alive()
-            except Exception as error:print('HOMS 세션 유지 요청 실패:',type(error).__name__,flush=True)
+            try:
+                adapter.keep_alive()
+                print('HOMS 세션 유지 확인 완료',flush=True)
+            except Exception as error:
+                print('HOMS 세션 유지 확인 실패:',str(error),flush=True)
+                print('HOMS 로그인이 만료되었다면 HOMS 탭에서 직접 다시 로그인하세요.',flush=True)
             finally:last_keepalive=now
 
         if state.get('batch_active') and not state.get('blocked') and state['items']:
@@ -276,13 +294,19 @@ def main():
             import msvcrt;msvcrt.locking(lock.fileno(),msvcrt.LK_NBLCK,1)
         else:
             import fcntl;fcntl.flock(lock.fileno(),fcntl.LOCK_EX|fcntl.LOCK_NB)
-        journal=Journal(runtime/'journal.sqlite');adapter=None
+        journal=Journal(runtime/'journal.sqlite');adapter=None;ping_stopped=threading.Event();ping_thread=None
         try:
             if args.reconcile:reconcile(api,args.reconcile,journal);return
             from homs_adapter import HomsAdapter
-            profile=json.loads((ROOT/cfg['selectors_file']).read_text(encoding='utf-8-sig'));admin_url=cfg['server_url'].rstrip('/')+'/admin/releases';adapter=HomsAdapter(profile,admin_url=admin_url,profile_dir=runtime/'chrome_profile');recover_interrupted(api);restore_catalog(api,cfg)
-            print('일괄 불출/재고 동기화 감시 시작. 종료: Ctrl+C',flush=True);print('HOMS 세션 유지는 유휴 상태에서 최대 30분에 한 번만 화면 전환합니다.',flush=True);print('사용 순서: HOMS 로그인 -> 관리자 승인/재고 동기화 -> 회사 PC 자동 처리',flush=True);run_supervised_loop(api,adapter,journal,cfg,interval,once=args.once)
+            profile=json.loads((ROOT/cfg['selectors_file']).read_text(encoding='utf-8-sig'));admin_url=cfg['server_url'].rstrip('/')+'/admin/releases';adapter=HomsAdapter(profile,admin_url=admin_url,profile_dir=runtime/'chrome_profile')
+            if not args.once:
+                ping_thread=threading.Thread(target=run_render_ping,args=(api,ping_stopped),name='render-ping',daemon=True)
+                ping_thread.start()
+            recover_interrupted(api);restore_catalog(api,cfg)
+            print('일괄 불출/재고 동기화 감시 시작. 종료: Ctrl+C',flush=True);print('HOMS 세션은 유휴 상태에서 5분마다 확인합니다. Render ping은 상시 워커 실행 중에만 5분마다 전송합니다.',flush=True);print('사용 순서: HOMS 로그인 -> 관리자 승인/재고 동기화 -> 회사 PC 자동 처리',flush=True);run_supervised_loop(api,adapter,journal,cfg,interval,once=args.once)
         finally:
+            ping_stopped.set()
+            if ping_thread:ping_thread.join(timeout=1)
             journal.db.close()
             if adapter:adapter.close()
 
