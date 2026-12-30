@@ -104,33 +104,55 @@ class HomsAdapter:
             self.driver.refresh()
 
     def keep_alive(self):
-        """현재 화면 탭을 바꾸지 않고 Chrome 브라우저 컨텍스트에서 HOMS 세션을 갱신한다."""
+        """Verify an authenticated read-only HOMS response without navigating the page."""
         current_handle = self.driver.current_window_handle
         if not self.homs_handle or self.homs_handle not in self.driver.window_handles:
-            return {'ok': False, 'status': 0, 'url': ''}
+            raise RuntimeError('HOMS 탭을 찾을 수 없습니다.')
         try:
             self.driver.switch_to.window(self.homs_handle)
             result = self.driver.execute_async_script("""
                 const url = arguments[0];
+                const selector = arguments[1];
                 const done = arguments[arguments.length - 1];
+                if (window.location.origin !== new URL(url).origin) {
+                    done({ok: false, reason: 'login'});
+                    return;
+                }
                 const controller = new AbortController();
                 const timer = setTimeout(() => controller.abort(), 12000);
                 fetch(url, {
                     method: 'GET',
-                    credentials: 'include',
+                    credentials: 'same-origin',
                     cache: 'no-store',
-                    signal: controller.signal,
-                    headers: {'X-Requested-With': 'XMLHttpRequest'}
-                }).then(response => {
+                    redirect: 'manual',
+                    signal: controller.signal
+                }).then(async response => {
+                    if (response.type === 'opaqueredirect' || response.redirected ||
+                        response.status === 401 || response.status === 403) {
+                        return {ok: false, reason: 'login'};
+                    }
+                    if (!response.ok) {
+                        return {ok: false, status: response.status, reason: 'http'};
+                    }
+                    const page = new DOMParser().parseFromString(await response.text(), 'text/html');
+                    // A login page can also return HTTP 200. Check the actual stock screen.
+                    if (!page.querySelector(selector)) {
+                        return {ok: false, reason: 'stock-screen'};
+                    }
+                    return {ok: true, status: response.status};
+                }).then(result => {
                     clearTimeout(timer);
-                    done({ok: response.ok, status: response.status, url: response.url || url});
-                }).catch(error => {
+                    done(result);
+                }).catch(() => {
                     clearTimeout(timer);
-                    done({ok: false, status: 0, url: url, error: String(error)});
+                    done({ok: false, reason: 'network'});
                 });
-            """, self.p['stock_url'])
+            """, self.p['stock_url'], self.p['stock_search_css'])
             if not result or not result.get('ok'):
-                raise RuntimeError('Chrome HOMS 세션 유지 실패: ' + str((result or {}).get('error') or (result or {}).get('status') or 'unknown'))
+                reason = (result or {}).get('reason')
+                if reason in ('login', 'stock-screen'):
+                    raise RuntimeError('HOMS 로그인 또는 재고조회 화면 확인이 필요합니다.')
+                raise RuntimeError('HOMS 읽기 요청 실패: ' + str((result or {}).get('status') or reason or 'unknown'))
             return result
         finally:
             if current_handle in self.driver.window_handles:
@@ -152,6 +174,12 @@ class HomsAdapter:
 
     def ensure_session(self):
         self.show_homs()
+        # Do not reload a visible login form or an external SSO page while the user is signing in.
+        current = urlparse(self.driver.current_url)
+        if current.scheme in ('http', 'https') and current.hostname != 'homs.biz':
+            raise RuntimeError('HOMS 로그인 완료 대기 중입니다.')
+        if self.driver.execute_script("return Array.from(document.querySelectorAll('input[type=password]')).some(e => e.getClientRects().length > 0)"):
+            raise RuntimeError('HOMS 로그인 완료 대기 중입니다.')
         self.driver.get(self.p['stock_url'])
         try:
             self.unique(self.p['stock_search_css'])
