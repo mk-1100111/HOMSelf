@@ -2,11 +2,11 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
-from unittest.mock import patch
-from worker import Journal, execute_item, run_loop, run_supervised_loop
-from common import ConnectionFailure, HTTPFailure
+from unittest.mock import patch, Mock
+from worker import Journal, execute_item, run_loop, run_supervised_loop, run_render_ping, RENDER_PING_SECONDS, KEEPALIVE_SECONDS
+from common import API, ConnectionFailure, HTTPFailure
 from worker_entry import _execute_inventory_sync
-from homs_adapter import parse_stock, validate_profile
+from homs_adapter import HomsAdapter, parse_stock, validate_profile
 
 ITEM={'id':'test-item','attempt_id':'attempt-1','manager_name':'TEST','material_code':'123','quantity':2}
 
@@ -224,4 +224,59 @@ class SafetyTests(unittest.TestCase):
             'first_confirm_css':'#_confirmModalOk','second_confirm_css':'#_alertModalOk'
         }
         validate_profile(good)
+class KeepaliveTests(unittest.TestCase):
+    def test_render_ping_interval_failure_and_stop(self):
+        api=Mock()
+        api.ping.side_effect=[OSError('offline'), None]
+        stopped=Mock()
+        stopped.is_set.return_value=False
+        stopped.wait.side_effect=[False, True]
+        run_render_ping(api,stopped)
+        self.assertEqual(api.ping.call_count,2)
+        self.assertEqual([c.args[0] for c in stopped.wait.call_args_list],[300,300])
+        self.assertEqual(RENDER_PING_SECONDS,300)
+        self.assertEqual(KEEPALIVE_SECONDS,300)
+
+    def test_render_ping_stopped_worker_never_sends(self):
+        api=Mock();stopped=Mock();stopped.is_set.return_value=True
+        run_render_ping(api,stopped)
+        api.ping.assert_not_called()
+
+    def test_ping_public_endpoint_never_sends_worker_token(self):
+        api=API({'server_url':'https://example.test'},token='secret'*8)
+        with patch('common.urllib.request.build_opener') as opener:
+            response=opener.return_value.open.return_value.__enter__.return_value
+            response.status=200;response.read.return_value=b'pong'
+            api.ping()
+            request=opener.return_value.open.call_args.args[0]
+            self.assertEqual(request.full_url,'https://example.test/ping')
+            self.assertIsNone(request.get_header('Authorization'))
+            response.read.return_value=b'<html>login</html>'
+            with self.assertRaises(RuntimeError):api.ping()
+
+    def test_homs_keepalive_requires_authenticated_response_and_restores_tab(self):
+        adapter=HomsAdapter.__new__(HomsAdapter)
+        adapter.driver=Mock()
+        adapter.driver.current_window_handle='admin'
+        adapter.driver.window_handles=['admin','homs']
+        adapter.homs_handle='homs'
+        adapter.p={'stock_url':'https://homs.biz/stock/stockInquiry','stock_search_css':'#srcGoodId'}
+        adapter.driver.execute_async_script.return_value={'ok':False,'reason':'stock-screen'}
+        with self.assertRaisesRegex(RuntimeError,'로그인'):
+            adapter.keep_alive()
+        self.assertEqual([c.args[0] for c in adapter.driver.switch_to.window.call_args_list],['homs','admin'])
+        adapter.driver.execute_async_script.return_value={'ok':True,'status':200}
+        self.assertTrue(adapter.keep_alive()['ok'])
+        adapter.driver.get.assert_not_called()
+
+    def test_homs_does_not_reload_visible_login_page(self):
+        adapter=HomsAdapter.__new__(HomsAdapter)
+        adapter.driver=Mock()
+        adapter.driver.current_url='https://homs.biz/login'
+        adapter.show_homs=Mock()
+        adapter.driver.execute_script.return_value=True
+        with self.assertRaisesRegex(RuntimeError,'로그인'):
+            adapter.ensure_session()
+        adapter.driver.get.assert_not_called()
+
 if __name__=='__main__':unittest.main()
